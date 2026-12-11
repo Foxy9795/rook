@@ -1799,15 +1799,13 @@ class RadosJSON:
                     and self._arg_parser.rgw_zonegroup_name != ""
                     and self._arg_parser.rgw_zone_name != ""
                 ):
-                    err = self.validate_rgw_multisite(
-                        self._arg_parser.rgw_realm_name, "realm"
-                    )
-                    err = self.validate_rgw_multisite(
-                        self._arg_parser.rgw_zonegroup_name, "zonegroup"
-                    )
-                    err = self.validate_rgw_multisite(
-                        self._arg_parser.rgw_zone_name, "zone"
-                    )
+                    for name, resource in (
+                        (self._arg_parser.rgw_realm_name, "realm"),
+                        (self._arg_parser.rgw_zonegroup_name, "zonegroup"),
+                        (self._arg_parser.rgw_zone_name, "zone"),
+                    ):
+                        if self.validate_rgw_multisite(name, resource) == "-1":
+                            return
 
                 if (
                     self._arg_parser.rgw_realm_name == ""
@@ -1824,6 +1822,8 @@ class RadosJSON:
                         info_cap_supported,
                         err,
                     ) = self.create_rgw_admin_ops_user()
+                    if err == "-1":
+                        return
                     err = self.validate_rgw_endpoint(info_cap_supported)
                     if self._arg_parser.rgw_tls_cert_path:
                         self.out_map["RGW_TLS_CERT"] = (

@@ -18,6 +18,10 @@ import importlib
 import sys
 import os
 import json
+import subprocess
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest.mock import patch
 
 file_path = os.path.dirname(__file__)
 sys.path.append(file_path)
@@ -63,6 +67,61 @@ class TestRadosJSON(unittest.TestCase):
             self.fail("Function should have thrown an Exception")
         except ext.ExecutionFailureException as err:
             print(f"Exception thrown successfully: {err}")
+
+    def test_rgw_export_requires_all_setup_steps(self):
+        shell_rgw_fields = {
+            "export RGW_ENDPOINT",
+            "export RGW_ADMIN_OPS_USER_ACCESS_KEY",
+            "export RGW_ADMIN_OPS_USER_SECRET_KEY",
+        }
+        json_rgw_objects = {"ceph-rgw", "rgw-admin-ops-user"}
+        for failed_step in (None, "realm get", "zonegroup get", "zone get", "user create", "caps add"):
+            for output_format in ("shell", "json"):
+                with self.subTest(failed_step=failed_step, output_format=output_format):
+                    rj = ext.RadosJSON(
+                        [
+                            "--rbd-data-pool-name=replicapool",
+                            "--skip-monitoring-endpoint",
+                            "--rgw-endpoint=192.0.2.10:8080",
+                            "--rgw-realm-name=r1",
+                            "--rgw-zonegroup-name=zg1",
+                            "--rgw-zone-name=z1",
+                        ]
+                    )
+                    rj.cluster = ext.DummyRados.Rados()
+                    calls = []
+
+                    def check_output(command, *args, **kwargs):
+                        if command[0] == "ceph":
+                            return b""
+                        self.assertTrue(command[0] == "radosgw-admin", "unexpected command")
+                        step = " ".join(command[1:3])
+                        calls.append(step)
+                        if step == failed_step:
+                            raise subprocess.CalledProcessError(
+                                2, command, b"", b"synthetic RGW failure"
+                            )
+                        return b'{"keys":[{"access_key":"fixture","secret_key":"fixture"}]}'
+
+                    with redirect_stderr(StringIO()), patch.object(
+                        ext.subprocess, "check_output", side_effect=check_output
+                    ):
+                        if output_format == "shell":
+                            fields = {
+                                line.partition("=")[0]
+                                for line in rj.gen_shell_out(0).splitlines()
+                            }
+                            expected, normal = shell_rgw_fields, "export RBD_POOL_NAME"
+                        else:
+                            fields = {
+                                item["name"] for item in json.loads(rj.gen_json_out(0))
+                            }
+                            expected, normal = json_rgw_objects, "rook-ceph-mon-endpoints"
+
+                    self.assertIn(normal, fields)
+                    self.assertEqual(fields & expected, set() if failed_step else expected)
+                    if failed_step:
+                        self.assertEqual(calls[-1:], [failed_step])
 
     def test_method_create_cephCSIKeyring_cephFSProvisioner(self):
         csiKeyring = self.rjObj.create_cephCSIKeyring_user(
